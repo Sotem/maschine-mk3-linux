@@ -9,9 +9,11 @@ One module owns the whole device:
 - **evdev** (`/dev/input/event*`, device name `Maschine MK3 Control
   Surface`): every control as a stable key/axis code, so desktop shortcuts
   can be bound to buttons.
-- **sound card + ALSA sequencer client** `Maschine MK3` (card `mk3midi`,
-  kernel client, six `MK3`-prefixed ports) plus a **rawmidi node**
-  `/dev/snd/midiC<n>D0` named `Maschine MK3 MIDI 1` — DAWs such as Bitwig
+- **sound card + ALSA sequencer client** `MK3-Linux` (card `mk3midi`,
+  kernel client, six `MK3`-prefixed ports; named uniquely so it cannot
+  collide with the snd-usb-audio card's "Maschine MK3" clients) plus a
+  **rawmidi node** `/dev/snd/midiC<n>D0` named `MK3-Linux MIDI 1` — DAWs
+  such as Bitwig
   enumerate MIDI via the rawmidi nodes, and surface events are mirrored
   into both the seq port and the rawmidi input:
   | Port       | Direction | Purpose                                  |
@@ -44,6 +46,34 @@ sudo insmod ./mk3.ko
 echo -n 0003:17CC:1600.0017 | sudo tee /sys/bus/hid/drivers/hid-generic/unbind
 echo -n 0003:17CC:1600.0017 | sudo tee /sys/bus/hid/drivers/mk3/bind
 ```
+
+## Hot-swapping without a nixos-rebuild or reboot
+
+To test a locally built `mk3.ko` (against the running kernel, see
+`make KDIR=...` below) while the system still has the old build in its
+module tree:
+
+- the module pins itself while its sound card exists, so `rmmod`
+  reports "in use" while the device is plugged: unplug the MK3 first
+- `refcnt` drops to 0 only once no app holds the rawmidi node
+  (`lsof /dev/snd/midiC*`) — quit the app if it stays at 1
+- the udev rule auto-loads the *system* build on (re)plug, which races
+  the `insmod`; the modprobe guard disables module auto-loading for the
+  swap (restore it right after — nothing can load drivers meanwhile)
+- when the module is loaded before the replug, the HID device and USB
+  interface 3 bind to it automatically; no manual rebind is needed
+
+```sh
+# unplug the MK3
+MP=$(cat /proc/sys/kernel/modprobe)                  # save the real modprobe path
+echo /bin/false | sudo tee /proc/sys/kernel/modprobe  # disable module auto-loading
+cat /sys/module/mk3/refcnt                           # wait for 0
+sudo rmmod mk3 && sudo insmod ./mk3.ko
+# replug the MK3
+echo "$MP" | sudo tee /proc/sys/kernel/modprobe       # restore module auto-loading
+cat /sys/module/mk3/srcversion                       # must match `modinfo ./mk3.ko`
+```
+
 
 At boot with the udev rule installed (see below) the module loads before
 the HID device is bound, so no rebind is needed.
@@ -171,7 +201,7 @@ With the device plugged in and the module loaded:
 lsmod | grep mk3
 cat /sys/class/misc/mk3/led_state | od -A d -t x1 | head   # 103 bytes of palette
 evtest /dev/input/event*                            # PLAY press/release
-aseqdump -p "Maschine MK3:MK3 Out"                # pad strikes -> notes
+aseqdump -p "MK3-Linux:MK3 Out"                   # pad strikes -> notes
 aconnect -o                                        # client "Maschine MK3" (card mk3midi)
 ls /dev/snd/midiC*                                 # ...D0 == "Maschine MK3 MIDI 1" (DAW port)
 cat /dev/snd/midiC* 2>/dev/null | od -t x1         # same events, raw MIDI

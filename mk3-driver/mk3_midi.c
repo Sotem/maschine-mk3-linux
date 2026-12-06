@@ -130,8 +130,9 @@ int mk3_seq_init(struct mk3_device *mk3)
 
     /* attach the client to its own sound card: DAWs (Bitwig) only
      * enumerate card-backed seq ports, cardless kernel clients are
-     * invisible to them. Card id must not clash with the USB audio
-     * card ("MK3" is taken by snd-usb-audio). */
+     * invisible to them. Card id and names must not clash with the
+     * snd-usb-audio card, which is also derived from the device name
+     * ("Maschine MK3"); "MK3-Linux" is unique. */
     ret = snd_card_new(&mk3->hid->dev, -1, "mk3midi", THIS_MODULE, 0,
                        &mk3->seq_card);
     if (ret < 0) {
@@ -142,9 +143,9 @@ int mk3_seq_init(struct mk3_device *mk3)
     __module_get(THIS_MODULE);
     mk3->seq_card->private_data = mk3;
     mk3->seq_card->private_free = mk3_card_private_free;
-    strcpy(mk3->seq_card->shortname, "Maschine MK3");
+    strcpy(mk3->seq_card->shortname, "MK3-Linux");
     strcpy(mk3->seq_card->longname,
-           "Native Instruments Maschine MK3 MIDI (mk3 driver)");
+           "MK3-Linux (Native Instruments Maschine MK3, mk3 driver)");
 
     /* rawmidi node (midiC<card>D0): DAWs enumerate MIDI via these device
      * nodes, a card with only seq ports stays invisible to them. The
@@ -182,7 +183,7 @@ int mk3_seq_init(struct mk3_device *mk3)
 
     /* -1: dynamic client slot (fixed slots like 0 are taken by ALSA) */
     mk3->seq_client = snd_seq_create_kernel_client(mk3->seq_card, -1,
-                                                   "Maschine MK3");
+                                                   "MK3-Linux");
     if (mk3->seq_client < 0) {
         snd_card_free(mk3->seq_card);
         mk3->seq_card = NULL;

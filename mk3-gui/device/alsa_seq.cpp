@@ -59,8 +59,8 @@ int alsa_seq::client_id_by_name(const char* name)
 
 int alsa_seq::client_with_port(const char* client_name, const char* port_name)
 {
-    // client names can collide (the snd-usb-audio card and the mk3 driver
-    // are both "Maschine MK3"); the driver is the one exposing port_name
+    // the driver's client is named "MK3-Linux" so it cannot collide with
+    // the snd-usb-audio card ("Maschine MK3"); port_name confirms it
     snd_seq_client_info_t* info;
     snd_seq_client_info_alloca(&info);
     snd_seq_client_info_set_client(info, -1);

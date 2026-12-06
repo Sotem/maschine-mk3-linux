@@ -94,7 +94,7 @@ protected:
         // driver's Ctrl Out port re-broadcasts its traffic as IC events
         if (seq_.open("mk3-gui")) {
             ic_port_ = seq_.port_sink("IC In");
-            int drv_client = seq_.client_with_port("Maschine MK3", "MK3 Ctrl Out");
+            int drv_client = seq_.client_with_port("MK3-Linux", "MK3 Ctrl Out");
             int ctrl_out = drv_client >= 0
                 ? seq_.port_id_by_name(drv_client, "MK3 Ctrl Out") : -1;
             if (ic_port_ >= 0 && ctrl_out >= 0)
