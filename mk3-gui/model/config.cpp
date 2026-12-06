@@ -55,7 +55,10 @@ struct mk3_cfg_blob config::to_blob() const
     blob.version = MK3_CFG_VERSION;
     blob.globals_len = (uint32_t)sizeof(struct mk3_cfg_globals);
     blob.globals.global_channel = global_channel;
-    blob.globals.velocity_gamma = velocity_gamma;
+    blob.globals.curve_p1x = curve_p1x;
+    blob.globals.curve_p1y = curve_p1y;
+    blob.globals.curve_p2x = curve_p2x;
+    blob.globals.curve_p2y = curve_p2y;
     blob.globals.base_led_color = base_led_color;
     blob.globals.strip_gradient = strip_gradient;
     blob.globals.strip_led_left = strip_led_left;

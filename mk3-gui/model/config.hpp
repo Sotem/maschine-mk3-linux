@@ -26,7 +26,10 @@ namespace mk3 {
 
 #define MK3_CONFIG_FIELDS(X) \
     X(global_channel) \
-    X(velocity_gamma) \
+    X(curve_p1x) \
+    X(curve_p1y) \
+    X(curve_p2x) \
+    X(curve_p2y) \
     X(base_led_color) \
     X(strip_gradient) \
     X(strip_led_left) \
@@ -49,7 +52,12 @@ struct control_cfg {
 
 struct config {
     int global_channel = 0;          // 0-15 (MIDI channels 1-16)
-    double velocity_gamma = 1.0;     // 1.0 = linear; <1 log, >1 exp
+    // velocity/pressure response bezier, control points 0..1; the linear
+    // default is p1=(1/3,1/3), p2=(2/3,2/3) (see mk3-core/curve.h)
+    double curve_p1x = 1.0 / 3.0;
+    double curve_p1y = 1.0 / 3.0;
+    double curve_p2x = 2.0 / 3.0;
+    double curve_p2y = 2.0 / 3.0;
     uint8_t base_led_color = COLOR_BLUE;
     int strip_gradient = 100;        // 0-100% of the 25 strip LEDs lit from the left
     int strip_led_left = -1;         // strip gradient start color, -1 = base color

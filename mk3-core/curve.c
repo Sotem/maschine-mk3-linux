@@ -1,55 +1,44 @@
-/* curve.c - velocity/pressure response curve.
- * out = 127 * (in/max)^gamma. gamma=1 is linear and reproduces mk3d's exact
- * integer mapping; gamma<1 logarithmic (soft hits louder), gamma>1
- * exponential (only hard hits loud). No libm: ln via the atanh series,
- * exp via range-reduced Taylor + repeated squaring (y is always <= 0 here,
- * since 0 < in/max < 1 and gamma > 0). */
+/* curve.c - velocity/pressure response curve (cubic bezier, see curve.h).
+ * No libm: the bezier is evaluated with plain double arithmetic and the
+ * parameter for a given x is found by bisection, which is exact enough for
+ * a 32-entry LUT (x(t) is monotonic for control points in [0,1]). */
 #include "curve.h"
 
-static double mk3_ln(double b)
+/* 1D cubic bezier with p0=0, p3=1: B(t) = 3u^2 t p1 + 3u t^2 p2 + t^3. */
+static double bez(double t, double p1, double p2)
 {
-    double x = (b - 1.0) / (b + 1.0);
-    double x2 = x * x;
-    double term = x;
-    double sum = 0.0;
-    for (int n = 1; n < 512; n += 2) {
-        sum += term / n;
-        term *= x2;
-    }
-    return 2.0 * sum;
+    double u = 1.0 - t;
+    return 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t;
 }
 
-static double mk3_exp(double y)
+/* Solve bez(t, p1x, p2x) = x for t in [0,1] by bisection. */
+static double bez_solve_x(double x, double p1x, double p2x)
 {
-    /* e^y = (e^(y/16))^16: y/16 is small, Taylor converges fast */
-    double t = y / 16.0;
-    double term = 1.0;
-    double e = 1.0;
-    for (int k = 1; k <= 18; k++) {
-        term *= t / k;
-        e += term;
+    double lo = 0.0, hi = 1.0;
+    for (int i = 0; i < 48; i++) {
+        double mid = (lo + hi) / 2.0;
+        if (bez(mid, p1x, p2x) < x)
+            lo = mid;
+        else
+            hi = mid;
     }
-    e *= e; e *= e; e *= e; e *= e;   /* ^16 */
-    return e;
+    return (lo + hi) / 2.0;
 }
 
-uint8_t mk3_apply_curve(int in, int max, double gamma)
+uint8_t mk3_apply_curve(int in, int max, const struct mk3_curve *curve)
 {
-    double v;
+    double x, y;
     int r;
     if (in <= 0)
         return 0;
     if (in >= max)
         return 127;
-    if (gamma == 1.0)
-        return (uint8_t)((in * 127 + max / 2) / max);
-    if (gamma < 0.0)
-        gamma = -gamma;
-    if (gamma < 0.01)
-        gamma = 0.01;
-    v = 127.0 * mk3_exp(gamma * mk3_ln((double)in / (double)max));
-    r = (int)(v + 0.5);
-    if (r < 1) r = 1;
-    if (r > 127) r = 127;
+    x = (double)in / (double)max;
+    y = bez(bez_solve_x(x, curve->p1x, curve->p2x), curve->p1y, curve->p2y);
+    r = (int)(y * 127.0 + 0.5);
+    if (r < 0)
+        r = 0;
+    if (r > 127)
+        r = 127;
     return (uint8_t)r;
 }

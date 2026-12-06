@@ -28,7 +28,9 @@ msg mapper::pad_strike(int pad, uint8_t v5) const
     m.channel = (uint8_t)mk3_cfg_channel(&blob_, i);
     m.a = (uint16_t)mk3_cfg_note_or_cc(&blob_, i);
     // mk3d sends min velocity 1 on a strike even for v5 == 0
-    uint8_t vel = mk3_apply_curve(v5, 31, blob_.globals.velocity_gamma);
+    struct mk3_curve cv = { blob_.globals.curve_p1x, blob_.globals.curve_p1y,
+                           blob_.globals.curve_p2x, blob_.globals.curve_p2y };
+    uint8_t vel = mk3_apply_curve(v5, 31, &cv);
     m.b = vel == 0 ? 1 : vel;
     return m;
 }
@@ -46,7 +48,9 @@ msg mapper::pad_release(int pad) const
 
 uint8_t mapper::pad_pressure(uint8_t nibble) const
 {
-    return mk3_apply_curve(nibble, 15, blob_.globals.velocity_gamma);
+    struct mk3_curve cv = { blob_.globals.curve_p1x, blob_.globals.curve_p1y,
+                           blob_.globals.curve_p2x, blob_.globals.curve_p2y };
+    return mk3_apply_curve(nibble, 15, &cv);
 }
 
 msg mapper::button(int bit, bool down) const

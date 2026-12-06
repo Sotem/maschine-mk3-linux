@@ -1,5 +1,6 @@
 /* mk3_cfg.c - configuration defaults and effective-value resolution. */
 #include "mk3_cfg.h"
+#include "curve.h"
 #include "default_map.h"
 #include "led_render.h"
 
@@ -28,7 +29,13 @@ void mk3_cfg_defaults(struct mk3_cfg_blob *cfg)
         cc->flags = MK3_ROUTE_MIDI;
     }
     cfg->globals.global_channel = 0;
-    cfg->globals.velocity_gamma = 1.0;
+    {
+        struct mk3_curve lin = MK3_CURVE_LINEAR;
+        cfg->globals.curve_p1x = lin.p1x;
+        cfg->globals.curve_p1y = lin.p1y;
+        cfg->globals.curve_p2x = lin.p2x;
+        cfg->globals.curve_p2y = lin.p2y;
+    }
     cfg->globals.base_led_color = MK3_COLOR_BLUE;
     cfg->globals.strip_gradient = 100;
     cfg->globals.strip_led_left = -1;

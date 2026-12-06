@@ -5,6 +5,7 @@
 #include <gtkmm.h>
 #include <sigc++/sigc++.h>
 #include "../model/config.hpp"
+#include "curve_editor.hpp"
 
 namespace mk3 {
 
@@ -19,7 +20,7 @@ private:
     config& cfg_;
     sigc::signal<void()> signal_saved_;
     Gtk::SpinButton channel_;
-    Gtk::Scale gamma_;
+    curve_editor curve_;
     Gtk::SpinButton idle_;
     Gtk::Button* save_btn_;
 };

@@ -66,25 +66,28 @@ static void test_layout()
 
 static void test_curve()
 {
-    // gamma = 1 must match mk3d's exact linear mapping
+    // linear bezier must match mk3d's exact linear mapping
+    mk3_curve lin = MK3_CURVE_LINEAR;
     for (int v = 0; v <= 31; v++) {
         int expect = v ? (v * 127 + 15) / 31 : 0;
-        CHECK(apply_curve(v, 31, 1.0) == expect);
+        CHECK(apply_curve(v, 31, lin) == expect);
     }
-    // pressure: mk3d truncates (p*127/15); gamma=1 round-half-up differs by
-    // at most 1 — accept both
+    // pressure: mk3d truncates (p*127/15); round-half-up differs by at most 1
     for (int p = 0; p <= 15; p++) {
         int trunc = p * 127 / 15;
         int rhu = (p * 127 + 7) / 15;
-        int got = apply_curve(p, 15, 1.0);
+        int got = apply_curve(p, 15, lin);
         CHECK(got == trunc || got == rhu);
     }
-    // log curve: soft hit louder than linear; exp curve: softer
-    CHECK(apply_curve(4, 31, 0.3) > apply_curve(4, 31, 1.0));
-    CHECK(apply_curve(4, 31, 4.0) < apply_curve(4, 31, 1.0));
+    // log-shaped curve (above the diagonal): soft hit louder than linear
+    mk3_curve logc = { 0.2, 0.7, 0.4, 0.9 };
+    CHECK(apply_curve(4, 31, logc) > apply_curve(4, 31, lin));
+    // exp-shaped curve (below the diagonal): soft hit quieter than linear
+    mk3_curve expc = { 0.6, 0.1, 0.8, 0.3 };
+    CHECK(apply_curve(4, 31, expc) < apply_curve(4, 31, lin));
     // bounds
-    CHECK(apply_curve(0, 31, 1.0) == 0);
-    CHECK(apply_curve(31, 31, 1.0) == 127);
+    CHECK(apply_curve(0, 31, lin) == 0);
+    CHECK(apply_curve(31, 31, lin) == 127);
 }
 
 static void test_mapper_defaults()
@@ -383,7 +386,10 @@ static void test_config_io()
 {
     config cfg;
     cfg.global_channel = 5;
-    cfg.velocity_gamma = 2.0;
+    cfg.curve_p1x = 0.2;
+    cfg.curve_p1y = 0.7;
+    cfg.curve_p2x = 0.4;
+    cfg.curve_p2y = 0.9;
     cfg.base_led_color = COLOR_ORANGE;
     cfg.strip_gradient = 40;
     cfg.strip_led_left = COLOR_RED;
@@ -403,7 +409,10 @@ static void test_config_io()
     config loaded;
     CHECK(loaded.load(path));
     CHECK(loaded.global_channel == 5);
-    CHECK(loaded.velocity_gamma == 2.0);
+    CHECK(loaded.curve_p1x == 0.2);
+    CHECK(loaded.curve_p1y == 0.7);
+    CHECK(loaded.curve_p2x == 0.4);
+    CHECK(loaded.curve_p2y == 0.9);
     CHECK(loaded.base_led_color == COLOR_ORANGE);
     CHECK(loaded.strip_gradient == 40);
     CHECK(loaded.strip_led_left == COLOR_RED);

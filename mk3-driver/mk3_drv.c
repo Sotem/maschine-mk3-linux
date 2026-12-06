@@ -123,10 +123,14 @@ void mk3_config_apply(struct mk3_device *mk3, const struct mk3_cfg_blob *blob)
 #ifdef CONFIG_X86
     kernel_fpu_begin();
 #endif
-    for (v = 0; v < 32; v++)
-        vel[v] = mk3_apply_curve(v, 31, blob->globals.velocity_gamma);
-    for (p = 0; p < 16; p++)
-        press[p] = mk3_apply_curve(p, 15, blob->globals.velocity_gamma);
+    {
+        struct mk3_curve cv = { blob->globals.curve_p1x, blob->globals.curve_p1y,
+                               blob->globals.curve_p2x, blob->globals.curve_p2y };
+        for (v = 0; v < 32; v++)
+            vel[v] = mk3_apply_curve(v, 31, &cv);
+        for (p = 0; p < 16; p++)
+            press[p] = mk3_apply_curve(p, 15, &cv);
+    }
 #ifdef CONFIG_X86
     kernel_fpu_end();
 #endif

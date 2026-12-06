@@ -60,6 +60,15 @@ protected:
         // config
         cfg_.load(config::default_path());
 
+        // push to the driver; a failed write means the running module
+        // rejected the blob (e.g. stale module from before a layout change) —
+        // say so instead of silently keeping the old velocity curve
+        auto push_cfg = [this] {
+            if (!drv_.push_config(cfg_))
+                fprintf(stderr, "mk3-gui: driver rejected the config push "
+                                "(reload the mk3 module and retry)\n");
+        };
+
         // driver
         if (!drv_.available()) {
             auto* d = Gtk::make_managed<Gtk::MessageDialog>(
@@ -71,7 +80,7 @@ protected:
             d->show();
             return;
         }
-        drv_.push_config(cfg_);
+        push_cfg();
         ss_.set_config(cfg_);
 
         // LED replica from the driver-resolved state
@@ -100,44 +109,48 @@ protected:
         win_->signal_hide().connect([this] { /* stays in tray */ });
 
         // dialogs
-        win_->signal_open_settings().connect([this] {
+        win_->signal_open_settings().connect([this, push_cfg] {
             auto* d = Gtk::make_managed<global_settings_dialog>(*win_, cfg_);
-            d->signal_saved().connect([this] {
-                drv_.push_config(cfg_);
+            d->signal_saved().connect([this, push_cfg] {
+                const std::string path = config::default_path();
+                if (!cfg_.save(path))
+                    fprintf(stderr, "mk3-gui: failed to save settings to %s\n",
+                            path.c_str());
+                push_cfg();
                 ss_.set_config(cfg_);
             });
             d->signal_response().connect([d](int) { d->hide(); });
             d->show();
         });
-        win_->signal_open_screensaver().connect([this] {
+        win_->signal_open_screensaver().connect([this, push_cfg] {
             auto* d = Gtk::make_managed<screensaver_settings_dialog>(*win_, cfg_);
             d->signal_preview_start().connect([this] { ss_.start_preview(); });
             d->signal_preview_stop().connect([this] {
                 ss_.stop_preview();
             });
-            d->signal_changed().connect([this] {
+            d->signal_changed().connect([this, push_cfg] {
                 ss_.set_config(cfg_);
-                drv_.push_config(cfg_);
+                push_cfg();
             });
             d->signal_response().connect([d](int) { d->hide(); });
             d->show();
         });
         // Save button: persist config.json and push it to the driver
-        win_->signal_save().connect([this] {
+        win_->signal_save().connect([this, push_cfg] {
             const std::string path = config::default_path();
             if (cfg_.save(path))
                 fprintf(stderr, "mk3-gui: settings saved to %s\n", path.c_str());
             else
                 fprintf(stderr, "mk3-gui: failed to save settings to %s\n",
                         path.c_str());
-            drv_.push_config(cfg_);
+            push_cfg();
         });
         win_->signal_quit().connect([this] { quit(); });
 
         win_->present();
 
         // live edits reach the driver immediately
-        win_->editor().signal_changed().connect([this] { drv_.push_config(cfg_); });
+        win_->editor().signal_changed().connect([this, push_cfg] { push_cfg(); });
 
         // main loop timers
         Glib::signal_timeout().connect(sigc::mem_fun(*this, &app::poll_tick), POLL_MS);

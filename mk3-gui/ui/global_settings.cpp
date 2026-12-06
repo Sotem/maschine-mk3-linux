@@ -27,11 +27,12 @@ global_settings_dialog::global_settings_dialog(Gtk::Window& parent, config& cfg)
     channel_.set_tooltip_text("Global MIDI channel (0-15 = channels 1-16)");
     add_row("Global channel", channel_);
 
-    gamma_.set_range(0.2, 4.0);
-    gamma_.set_value(cfg.velocity_gamma);
-    gamma_.set_digits(2);
-    gamma_.set_tooltip_text("Velocity/pressure curve: <1 log, 1 linear, >1 exp");
-    add_row("Velocity curve", gamma_);
+    curve_.set_curve(cfg.curve_p1x, cfg.curve_p1y, cfg.curve_p2x, cfg.curve_p2y);
+    curve_.set_tooltip_text("Velocity/pressure curve: drag the handles. Above the "
+                            "diagonal = soft hits louder (log-like), below = only hard "
+                            "hits loud (exp-like). Diagonal = linear. Ctrl+click a "
+                            "handle to reset it to the linear default.");
+    add_row("Velocity curve", curve_);
 
     idle_.set_range(1, 120);
     idle_.set_increments(1, 5);
@@ -44,7 +45,10 @@ global_settings_dialog::global_settings_dialog(Gtk::Window& parent, config& cfg)
 
     save_btn_->signal_clicked().connect([this] {
         cfg_.global_channel = (int)channel_.get_value();
-        cfg_.velocity_gamma = gamma_.get_value();
+        cfg_.curve_p1x = curve_.p1x();
+        cfg_.curve_p1y = curve_.p1y();
+        cfg_.curve_p2x = curve_.p2x();
+        cfg_.curve_p2y = curve_.p2y();
         cfg_.idle_minutes = (int)idle_.get_value();
         signal_saved_.emit();
     });

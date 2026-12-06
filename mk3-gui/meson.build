@@ -35,6 +35,7 @@ sources = files(
   'ui/main_window.cpp',
   'ui/device_widget.cpp',
   'ui/control_editor.cpp',
+  'ui/curve_editor.cpp',
   'ui/global_settings.cpp',
   'ui/screensaver_settings.cpp',
   'ui/tray_icon.cpp',

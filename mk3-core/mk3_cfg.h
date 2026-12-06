@@ -20,7 +20,10 @@ extern "C" {
  * driver blob; the driver bumps MK3_CFG_VERSION when the layout changes. */
 #define MK3_CFG_GLOBAL_FIELDS(X) \
     X(int32_t, global_channel)    /* 0-15 (MIDI channels 1-16) */ \
-    X(double, velocity_gamma)    /* 1.0 = linear; <1 log, >1 exp */ \
+    X(double, curve_p1x)         /* velocity bezier control point 1, 0..1 */ \
+    X(double, curve_p1y) \
+    X(double, curve_p2x)         /* velocity bezier control point 2, 0..1 */ \
+    X(double, curve_p2y) \
     X(int32_t, base_led_color)    /* palette index */ \
     X(int32_t, strip_gradient)   /* 0-100% of the strip lit from the left */ \
     X(int32_t, strip_led_left)    /* -1 = base color */ \
@@ -45,7 +48,7 @@ struct mk3_ctrl_cfg {
 };
 
 #define MK3_CFG_MAGIC   0x4D4B3343u  /* "MK3C" */
-#define MK3_CFG_VERSION 1u
+#define MK3_CFG_VERSION 2u
 
 /* Wire format of the sysfs config push; packed so the size check in the
  * driver rejects truncated or padded writes. */
