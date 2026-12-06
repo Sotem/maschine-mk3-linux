@@ -109,6 +109,11 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
 
     if (pad >= MK3_PAD_COUNT)
         return;
+    /* unused slots in the report are all-zero; b2 == 0 with b3 == 0 is not
+     * a real event (release is 0x40, decay 0x20/0x30, strikes carry a
+     * velocity), so skip it instead of faking a pad-0 strike */
+    if (b2 == 0 && b3 == 0)
+        return;
     idx = mk3_control_index_of(MK3_K_PAD, (uint8_t)pad);
     if (idx < 0)
         return;
