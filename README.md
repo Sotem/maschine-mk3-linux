@@ -18,7 +18,13 @@ Maschine MK3 controller. Everything here was written from scratch
 
 ## Build
 
-Kernel driver (needs kernel headers):
+Everything builds from the repo-root flake:
+
+```sh
+nix develop     # gcc, make, kmod, pahole + KERNEL_DEV for the driver
+```
+
+Kernel driver:
 
 ```sh
 cd mk3-driver
@@ -26,13 +32,13 @@ make            # produces mk3.ko
 sudo make load  # or: sudo insmod ./mk3.ko
 ```
 
-GUI (meson/ninja, gtkmm-4.0, alsa, jsoncpp — or via the bundled nix flake):
+GUI (meson/ninja, gtkmm-4.0, alsa, jsoncpp):
 
 ```sh
 cd mk3-gui
-nix develop --command meson setup build
-nix develop --command meson compile -C build
-nix develop --command meson test -C build
+nix develop .. --command meson setup build
+nix develop .. --command meson compile -C build
+nix develop .. --command meson test -C build
 ```
 
 See `mk3-driver/README.md` and `mk3-gui/README.md` for details.

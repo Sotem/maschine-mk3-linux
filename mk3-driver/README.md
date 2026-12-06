@@ -61,8 +61,8 @@ from the system kernel package or use `boot.extraModulePackages` below.)
 ## Install via NixOS module (recommended)
 
 ```nix
-# flake input: mk3.url = "git+file:///home/sotem/repositories/sotem/maschine_mk_3";
-hardware.mk3-driver.enable = true;
+# flake input: mk3.url = "git+file:///home/sotem/repositories/sotem/maschine-mk3-linux";
+services.maschine-mk3.enable = true;
 ```
 
 This wires:

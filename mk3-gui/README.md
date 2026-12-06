@@ -31,9 +31,9 @@ Everything comes from the flake; no manual installs needed:
 
 ```sh
 cd mk3-gui
-nix develop --command meson setup build
-nix develop --command meson compile -C build
-nix develop --command meson test -C build
+nix develop .. --command meson setup build
+nix develop .. --command meson compile -C build
+nix develop .. --command meson test -C build
 ```
 
 ### Via system packages (Debian/Ubuntu-style)
