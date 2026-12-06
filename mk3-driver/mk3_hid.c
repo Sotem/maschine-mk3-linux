@@ -94,11 +94,22 @@ static void mk3_mark_input(struct mk3_device *mk3)
     mk3->last_input_jiffies = jiffies;
 }
 
-/* One 4-byte pad event slot: pad index, state byte, pressure.
+/* The device retransmits recent events in following reports. On fast
+ * re-presses a stale release of the previous press arrives right after
+ * the fresh strike; releases within this window of a pad's strike are
+ * skipped -- the retransmission (or the real release) still ends the
+ * note. One scan interval is ~25ms, so this covers the same and the
+ * next report. */
+#define MK3_RELEASE_GUARD_MS 30
+
+/* One three-byte pad event slot: pad index, state byte, value.
  * States (verified, see driver/protocol.md):
- *   strike: b2 in 0x00..0x1f (velocity) or 0x40..0x4f (pressure 0-15)
+ *   strike: b2 in 0x00..0x1f (velocity)
+ *   pressure: b2 in 0x40..0x4f (nibble 0-15) on a held pad
  *   release: b2 == 0x40 && b3 == 0
- *   decay tail: b2 0x20/0x30 with b3 == 0 on a held pad = release */
+ *   decay tail: b2 0x20/0x30 with b3 == 0 on a held pad = release
+ * The hardware appends a stale pressure sample after the release in the
+ * same report; pressure bytes must never re-strike. */
 static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
                                 uint8_t b2, uint8_t b3)
 {
@@ -109,11 +120,6 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
 
     if (pad >= MK3_PAD_COUNT)
         return;
-    /* unused slots in the report are all-zero; b2 == 0 with b3 == 0 is not
-     * a real event (release is 0x40, decay 0x20/0x30, strikes carry a
-     * velocity), so skip it instead of faking a pad-0 strike */
-    if (b2 == 0 && b3 == 0)
-        return;
     idx = mk3_control_index_of(MK3_K_PAD, (uint8_t)pad);
     if (idx < 0)
         return;
@@ -121,6 +127,13 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
 
     spin_lock_irqsave(&mk3->state_lock, flags);
     if (release || (decay_tail && mk3->pad_down[pad])) {
+        if (mk3->pad_down[pad] &&
+            time_before(jiffies, mk3->pad_strike_jiffies[pad] +
+                        msecs_to_jiffies(MK3_RELEASE_GUARD_MS))) {
+            /* stale release tail right after a re-press */
+            spin_unlock_irqrestore(&mk3->state_lock, flags);
+            return;
+        }
         if (mk3->pad_down[pad]) {
             uint8_t channel, note;
             mk3->pad_down[pad] = false;
@@ -138,15 +151,33 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
         mk3_leds_schedule(mk3);
         return;
     }
-    if (!mk3->pad_down[pad] && !decay_tail) {
-        uint8_t v5 = b2 <= 0x1f ? b2 : 0;
+    if (b2 <= 0x1f) {
+        uint16_t strike = (uint16_t)((b2 << 8) | b3);
         uint8_t channel, note, vel;
-        mk3->pad_down[pad] = true;
-        mk3->pad_pressure[pad] = (b2 >= 0x40 && b2 <= 0x4f) ? (uint8_t)(b2 & 0x0f) : 0;
-        mk3->pressed[idx / 8] |= (uint8_t)(1u << (idx % 8));
+        bool held = mk3->pad_down[pad];
+
+        /* the device retransmits recent strikes in following reports, and
+         * the retransmissions of an older strike interleave with a newer
+         * one: a key matching either of the last two accepted strikes is
+         * a retransmission, not a new press */
+        if (held && (mk3->pad_last_strike[pad] == strike ||
+                     mk3->pad_prev_strike[pad] == strike)) {
+            spin_unlock_irqrestore(&mk3->state_lock, flags);
+            return;
+        }
         channel = (uint8_t)mk3_cfg_channel(&mk3->cfg, idx);
         note = (uint8_t)mk3_cfg_note_or_cc(&mk3->cfg, idx);
-        vel = mk3->vel_lut[v5];
+        /* a differing strike while held is a re-press that arrived
+         * before the previous release: retrigger */
+        if (held && mk3_midi_enabled(mk3, idx))
+            mk3_seq_emit(mk3, SNDRV_SEQ_EVENT_NOTEOFF, channel, note, 64);
+        vel = mk3->vel_lut[b2];
+        mk3->pad_down[pad] = true;
+        mk3->pad_pressure[pad] = 0;
+        mk3->pad_prev_strike[pad] = mk3->pad_last_strike[pad];
+        mk3->pad_last_strike[pad] = strike;
+        mk3->pad_strike_jiffies[pad] = jiffies;
+        mk3->pressed[idx / 8] |= (uint8_t)(1u << (idx % 8));
         if (mk3_midi_enabled(mk3, idx)) {
             mk3_seq_emit(mk3, SNDRV_SEQ_EVENT_NOTEON, channel, note,
                          vel == 0 ? 1 : vel);
@@ -157,7 +188,7 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
         mk3_leds_schedule(mk3);
         return;
     }
-    if (b2 >= 0x40 && b2 <= 0x4f) {
+    if (b2 >= 0x40 && b2 <= 0x4f && mk3->pad_down[pad]) {
         mk3->pad_pressure[pad] = (uint8_t)(b2 & 0x0f);
         if (mk3_midi_enabled(mk3, idx))
             mk3_seq_emit_pressure(mk3);
@@ -165,14 +196,21 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
     spin_unlock_irqrestore(&mk3->state_lock, flags);
 }
 
-/* pad report 0x02 (64 bytes): report ID at [0], then up to 16 four-byte
- * pad event slots at offsets 1, 5, 9, ... Simultaneous strikes arrive in
- * the same report, so every slot must be processed. */
+/* pad report 0x02 (64 bytes): report ID at [0], then three-byte pad event
+ * slots (pad index, state byte, value) at offsets 1, 4, 7, ... Events for
+ * pads struck in the same scan arrive packed into one report; unused slots
+ * are all-zero and can appear anywhere, so skip them, not stop. Real
+ * events always carry a nonzero byte (state or value), so an all-zero slot
+ * is never a valid event. */
 static void mk3_handle_pad(struct mk3_device *mk3, const uint8_t *r, int size)
 {
     int off;
-    for (off = 1; off + 3 < size; off += 4)
+
+    for (off = 1; off + 2 < size; off += 3) {
+        if (r[off] == 0 && r[off + 1] == 0 && r[off + 2] == 0)
+            continue;
         mk3_handle_pad_slot(mk3, r[off], r[off + 1], r[off + 2]);
+    }
 }
 
 /* control-surface report 0x01: buttons (10 bytes), 4D-encoder nibble,

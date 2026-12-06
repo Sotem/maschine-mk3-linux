@@ -96,6 +96,9 @@ struct mk3_device {
     uint8_t pressed[(MK3_CONTROL_COUNT + 7) / 8];
     bool pad_down[MK3_PAD_COUNT];
     uint8_t pad_pressure[MK3_PAD_COUNT];
+    unsigned long pad_strike_jiffies[MK3_PAD_COUNT];
+    uint16_t pad_last_strike[MK3_PAD_COUNT];   /* last accepted strike (b2<<8|b3) */
+    uint16_t pad_prev_strike[MK3_PAD_COUNT];   /* strike before that */
     uint8_t prev_buttons[MK3_BUTTON_COUNT / 8];
     bool have_prev;
     uint16_t knobs[MK3_KNOB_COUNT];

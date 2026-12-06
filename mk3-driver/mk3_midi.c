@@ -256,9 +256,12 @@ void mk3_seq_send(struct mk3_device *mk3, int port,
     ev->dest.client = SNDRV_SEQ_ADDRESS_SUBSCRIBERS;
     /* direct dispatch to subscribers; queue 0 is not a valid queue */
     ev->queue = SNDRV_SEQ_QUEUE_DIRECT;
-    ret = snd_seq_kernel_client_enqueue(mk3->seq_client, ev, NULL, false);
-    if (ret)
-        pr_err_ratelimited("mk3: seq enqueue failed: %d\n", ret);
+    /* dispatch instead of enqueue: the enqueue path takes the client's
+     * ioctl mutex in the caller's context, which is the HID URB
+     * completion (atomic) here */
+    ret = snd_seq_kernel_client_dispatch(mk3->seq_client, ev, 1, 0);
+    if (ret < 0)
+        pr_err_ratelimited("mk3: seq dispatch failed: %d\n", ret);
 }
 
 static void mk3_rawmidi_emit(struct mk3_device *mk3, uint8_t type,
