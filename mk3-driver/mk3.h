@@ -92,11 +92,16 @@ struct mk3_device {
      * feedback input. */
     spinlock_t state_lock;
     struct mk3_cfg_blob cfg;
-    uint8_t vel_lut[32];      /* raw velocity 0..31 -> MIDI 0..127 */
-    uint8_t press_lut[16];    /* pressure nibble 0..15 -> MIDI 0..127 */
+    /* pad event values are 12-bit: (b2 & 0x0f) << 8 | b3 (see mk3_hid.c) */
+#define MK3_PAD_VALUE_MAX 4095
+    uint8_t vel_lut[MK3_PAD_VALUE_MAX + 1];   /* strike value -> MIDI 0..127 */
+    uint8_t press_lut[MK3_PAD_VALUE_MAX + 1];  /* pressure value -> MIDI 0..127 */
     uint8_t pressed[(MK3_CONTROL_COUNT + 7) / 8];
     bool pad_down[MK3_PAD_COUNT];
-    uint8_t pad_pressure[MK3_PAD_COUNT];
+    uint16_t pad_pressure[MK3_PAD_COUNT];
+    /* strikes below this 12-bit value are dropped (crosstalk from
+     * neighbouring pads); 0 disables the filter */
+    uint16_t strike_threshold;
     unsigned long pad_strike_jiffies[MK3_PAD_COUNT];
     /* deferred release: releases inside the strike guard are held pending
      * instead of dropped. Live pressure samples (varying raw value) slide
@@ -108,12 +113,12 @@ struct mk3_device {
     bool pad_release_pending[MK3_PAD_COUNT];
     unsigned long pad_release_due_jiffies[MK3_PAD_COUNT];
     uint8_t pad_release_pressure_count[MK3_PAD_COUNT];
-    uint8_t pad_last_press_b3[MK3_PAD_COUNT];
+    uint16_t pad_last_press_val[MK3_PAD_COUNT];
     /* strike byte memory: the device retransmits strikes byte-identically
      * (velocity + raw sample); genuine re-presses differ. Deep enough
-     * that fast rolls cannot evict a strike whose retransmission stream
-     * is still running. */
-#define MK3_STRIKE_MEM 8
+     * that no realistic roll can evict a strike whose retransmission
+     * stream is still running. */
+#define MK3_STRIKE_MEM 32
     uint8_t pad_strike_b2[MK3_PAD_COUNT][MK3_STRIKE_MEM];
     uint8_t pad_strike_b3[MK3_PAD_COUNT][MK3_STRIKE_MEM];
     unsigned long pad_strike_seen_jiffies[MK3_PAD_COUNT][MK3_STRIKE_MEM];

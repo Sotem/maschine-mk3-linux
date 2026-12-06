@@ -367,10 +367,10 @@ static void mk3_rawmidi_emit(struct mk3_device *mk3, uint8_t type,
     snd_rawmidi_receive(ss, buf, len);
 }
 
-/* channel pressure: max pressure across held pads through the curve LUT */
+/* channel pressure: max 12-bit pressure across held pads through the LUT */
 void mk3_seq_emit_pressure(struct mk3_device *mk3)
 {
-    uint8_t maxp = 0;
+    uint16_t maxp = 0;
     int p;
 
     for (p = 0; p < MK3_PAD_COUNT; p++)

@@ -4,6 +4,8 @@
 //   config     (write)  versioned binary config blob -> atomic swap
 //   led_state  (read)   current 62+41 byte LED state the driver would send
 //   idle_ms    (read)   ms since the last decoded input event
+//   strike_threshold (rw) 12-bit value below which strikes are dropped
+//                          as crosstalk; 0 disables the filter
 //   override   (write)  "1"/"0": screensaver LED override hold
 //   frame      (write)  103-byte LED frame honored while override is on
 #include <linux/module.h>
@@ -83,6 +85,45 @@ static ssize_t idle_ms_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(idle_ms);
 
+/* crosstalk filter: strikes with a 12-bit value below this are dropped
+ * (pad bleed from hard hits on neighbours). 0 disables the filter. */
+static ssize_t strike_threshold_show(struct device *dev,
+                                        struct device_attribute *attr,
+                                        char *buf)
+{
+    struct mk3_device *mk3 = g_sysfs_mk3;
+    unsigned long flags;
+    uint16_t v;
+
+    if (!mk3)
+        return -ENODEV;
+    spin_lock_irqsave(&mk3->state_lock, flags);
+    v = mk3->strike_threshold;
+    spin_unlock_irqrestore(&mk3->state_lock, flags);
+    return sysfs_emit(buf, "%u\n", v);
+}
+
+static ssize_t strike_threshold_store(struct device *dev,
+                                         struct device_attribute *attr,
+                                         const char *buf, size_t count)
+{
+    struct mk3_device *mk3 = g_sysfs_mk3;
+    unsigned long flags;
+    u16 v;
+    int ret;
+
+    if (!mk3)
+        return -ENODEV;
+    ret = kstrtou16(buf, 0, &v);
+    if (ret)
+        return ret;
+    spin_lock_irqsave(&mk3->state_lock, flags);
+    mk3->strike_threshold = v;
+    spin_unlock_irqrestore(&mk3->state_lock, flags);
+    return count;
+}
+static DEVICE_ATTR_RW(strike_threshold);
+
 /* "1"/"0" holds/releases the screensaver LED override */
 static ssize_t override_store(struct device *dev,
                                   struct device_attribute *attr,
@@ -129,6 +170,7 @@ static BIN_ATTR_WO(frame, 62 + 41);
 static struct attribute *mk3_attrs[] = {
     &dev_attr_idle_ms.attr,
     &dev_attr_override.attr,
+    &dev_attr_strike_threshold.attr,
     NULL,
 };
 static const struct attribute_group mk3_attr_group = {

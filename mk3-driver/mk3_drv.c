@@ -115,10 +115,15 @@ void mk3_touch_update(struct mk3_device *mk3, int pos)
  * state lock. */
 void mk3_config_apply(struct mk3_device *mk3, const struct mk3_cfg_blob *blob)
 {
-    uint8_t vel[32];
-    uint8_t press[16];
+    uint8_t *vel, *press;
     unsigned long flags;
-    int v, p;
+    int v;
+
+    /* 4096-entry LUTs are too large for the kernel stack */
+    vel = kmalloc(2 * (MK3_PAD_VALUE_MAX + 1), GFP_KERNEL);
+    if (!vel)
+        return;
+    press = vel + MK3_PAD_VALUE_MAX + 1;
 
 #ifdef CONFIG_X86
     kernel_fpu_begin();
@@ -126,10 +131,12 @@ void mk3_config_apply(struct mk3_device *mk3, const struct mk3_cfg_blob *blob)
     {
         struct mk3_curve cv = { blob->globals.curve_p1x, blob->globals.curve_p1y,
                                blob->globals.curve_p2x, blob->globals.curve_p2y };
-        for (v = 0; v < 32; v++)
-            vel[v] = mk3_apply_curve(v, 31, &cv);
-        for (p = 0; p < 16; p++)
-            press[p] = mk3_apply_curve(p, 15, &cv);
+        for (v = 0; v <= MK3_PAD_VALUE_MAX; v++) {
+            /* the curve is normalized (in/max), so the velocity and
+             * pressure LUTs are the same mapping over the 12-bit range */
+            vel[v] = mk3_apply_curve(v, MK3_PAD_VALUE_MAX, &cv);
+            press[v] = vel[v];
+        }
     }
 #ifdef CONFIG_X86
     kernel_fpu_end();
@@ -137,9 +144,10 @@ void mk3_config_apply(struct mk3_device *mk3, const struct mk3_cfg_blob *blob)
 
     spin_lock_irqsave(&mk3->state_lock, flags);
     memcpy(&mk3->cfg, blob, sizeof *blob);
-    memcpy(mk3->vel_lut, vel, sizeof vel);
-    memcpy(mk3->press_lut, press, sizeof press);
+    memcpy(mk3->vel_lut, vel, MK3_PAD_VALUE_MAX + 1);
+    memcpy(mk3->press_lut, press, MK3_PAD_VALUE_MAX + 1);
     spin_unlock_irqrestore(&mk3->state_lock, flags);
+    kfree(vel);
     mk3_leds_schedule(mk3);
 }
 

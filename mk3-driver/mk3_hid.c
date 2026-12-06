@@ -117,6 +117,14 @@ static void mk3_mark_input(struct mk3_device *mk3)
  * after its release. */
 #define MK3_RELEASE_FLUSH_MS 30
 
+/* A slot's value is 12-bit: the low nibble of b2 is the high 4 bits,
+ * b3 the low 8 (verified against live captures and consistent with
+ * r00tman's Mikro MK3 decoding and autotel's MK3 driver). */
+static inline uint16_t mk3_slot_value(uint8_t b2, uint8_t b3)
+{
+    return (uint16_t)(((b2 & 0x0f) << 8) | b3);
+}
+
 /* process a pad release (state_lock held) */
 static void mk3_pad_release(struct mk3_device *mk3, int pad)
 {
@@ -172,14 +180,16 @@ void mk3_release_timer_init(struct mk3_device *mk3)
     timer_setup(&mk3->release_timer, mk3_release_timer_fn, 0);
 }
 
-/* One three-byte pad event slot: pad index, state byte, value.
- * States (verified, see driver/protocol.md and the 2026-12-06 capture):
- *   strike: b2 in 0x00..0x1f (velocity)
- *   pressure: b2 in 0x40..0x4f (nibble 0-15) on a held pad
- *   release: b2 == 0x40 && b3 == 0
- *   decay tail: b2 0x20/0x30 with b3 == 0 on a held pad = release
- * Taps shorter than one scan can end with a decay tail alone; release
- * retransmissions and stale pressure samples both occur. */
+/* One three-byte pad event slot: pad index, state byte, value. The high
+ * nibble of b2 is the event class, the low nibble plus b3 a 12-bit value
+ * (mk3_slot_value). Classes (verified on live captures; matches autotel's
+ * MK3 and r00tman's Mikro MK3 decoding):
+ *   0x00/0x10: finger down / strike (value = 12-bit velocity)
+ *   0x40: aftertouch (value = 12-bit pressure); value 0 trails the
+ *          release retransmitted and is treated as a release here
+ *   0x20/0x30: finger lifted / note off -- always value 0, never
+ *          retransmitted; ends the note
+ * Taps shorter than one scan can end with a 0x20/0x30 event alone. */
 static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
                                 uint8_t b2, uint8_t b3)
 {
@@ -258,9 +268,20 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
              * pending release was real (flush it) and this press sounds */
             mk3_pad_release(mk3, pad);
         }
-        channel = (uint8_t)mk3_cfg_channel(&mk3->cfg, idx);
-        note = (uint8_t)mk3_cfg_note_or_cc(&mk3->cfg, idx);
-        vel = mk3->vel_lut[b2];
+        {
+            uint16_t val = mk3_slot_value(b2, b3);
+
+            if (val < mk3->strike_threshold) {
+                /* below the crosstalk threshold: keep the bytes in the
+                 * retransmission memory (its repeats must still filter)
+                 * but do not sound the pad */
+                spin_unlock_irqrestore(&mk3->state_lock, flags);
+                return;
+            }
+            channel = (uint8_t)mk3_cfg_channel(&mk3->cfg, idx);
+            note = (uint8_t)mk3_cfg_note_or_cc(&mk3->cfg, idx);
+            vel = mk3->vel_lut[val];
+        }
         mk3->pad_down[pad] = true;
         mk3->pad_pressure[pad] = 0;
         mk3->pad_release_pending[pad] = false;
@@ -278,12 +299,14 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
         return;
     }
     if (b2 >= 0x40 && b2 <= 0x4f && mk3->pad_down[pad]) {
+        uint16_t val = mk3_slot_value(b2, b3);
+
         if (mk3->pad_release_pending[pad]) {
-            if (b3 != mk3->pad_last_press_b3[pad]) {
-                /* live sample (raw value moved): the pad is still
-                 * touched; slide the flush deadline, and after enough
-                 * live samples the pending release is stale -- the pad
-                 * is held and its real release will come later */
+            if (val != mk3->pad_last_press_val[pad]) {
+                /* live sample (value moved): the pad is still touched;
+                 * slide the flush deadline, and after enough live
+                 * samples the pending release is stale -- the pad is
+                 * held and its real release will come later */
                 unsigned long ext = jiffies +
                                     msecs_to_jiffies(MK3_RELEASE_FLUSH_MS);
                 if (time_after(ext, mk3->pad_release_due_jiffies[pad])) {
@@ -297,8 +320,8 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
              * stuck-slot state streams one sample forever); it is not
              * evidence the pad is held */
         }
-        mk3->pad_last_press_b3[pad] = b3;
-        mk3->pad_pressure[pad] = (uint8_t)(b2 & 0x0f);
+        mk3->pad_last_press_val[pad] = val;
+        mk3->pad_pressure[pad] = val;
         if (mk3_midi_enabled(mk3, idx))
             mk3_seq_emit_pressure(mk3);
     }
