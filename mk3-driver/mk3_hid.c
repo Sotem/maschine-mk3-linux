@@ -94,15 +94,14 @@ static void mk3_mark_input(struct mk3_device *mk3)
     mk3->last_input_jiffies = jiffies;
 }
 
-/* pad report 0x02: [1]=pad index, [2]=state byte, [3]=pressure.
+/* One 4-byte pad event slot: pad index, state byte, pressure.
  * States (verified, see driver/protocol.md):
  *   strike: b2 in 0x00..0x1f (velocity) or 0x40..0x4f (pressure 0-15)
  *   release: b2 == 0x40 && b3 == 0
  *   decay tail: b2 0x20/0x30 with b3 == 0 on a held pad = release */
-static void mk3_handle_pad(struct mk3_device *mk3, const uint8_t *r)
+static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
+                                uint8_t b2, uint8_t b3)
 {
-    int pad = r[1];
-    uint8_t b2 = r[2], b3 = r[3];
     bool decay_tail = (b2 == 0x20 || b2 == 0x30) && b3 == 0;
     bool release = (b2 == MK3_PAD_RELEASE && b3 == 0);
     unsigned long flags;
@@ -159,6 +158,16 @@ static void mk3_handle_pad(struct mk3_device *mk3, const uint8_t *r)
             mk3_seq_emit_pressure(mk3);
     }
     spin_unlock_irqrestore(&mk3->state_lock, flags);
+}
+
+/* pad report 0x02 (64 bytes): report ID at [0], then up to 16 four-byte
+ * pad event slots at offsets 1, 5, 9, ... Simultaneous strikes arrive in
+ * the same report, so every slot must be processed. */
+static void mk3_handle_pad(struct mk3_device *mk3, const uint8_t *r, int size)
+{
+    int off;
+    for (off = 1; off + 3 < size; off += 4)
+        mk3_handle_pad_slot(mk3, r[off], r[off + 1], r[off + 2]);
 }
 
 /* control-surface report 0x01: buttons (10 bytes), 4D-encoder nibble,
@@ -302,6 +311,6 @@ int mk3_raw_event(struct hid_device *hdev, struct hid_report *report,
     if (data[0] == 0x01 && size >= MK3_R1_SIZE)
         mk3_handle_r1(mk3, data);
     else if (data[0] == 0x02 && size >= 4)
-        mk3_handle_pad(mk3, data);
+        mk3_handle_pad(mk3, data, size);
     return 0;
 }
