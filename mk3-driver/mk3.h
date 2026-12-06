@@ -99,21 +99,25 @@ struct mk3_device {
     uint8_t pad_pressure[MK3_PAD_COUNT];
     unsigned long pad_strike_jiffies[MK3_PAD_COUNT];
     /* deferred release: releases inside the strike guard are held pending
-     * instead of dropped. The pad's pressure stream cancels a stale
-     * release; the flush timer ends a genuinely short tap whose only
-     * release bytes fell inside the guard. */
+     * instead of dropped. Live pressure samples (varying raw value) slide
+     * the flush deadline and cancel the pending once the pad is clearly
+     * still touched; byte-identical samples are firmware retransmissions
+     * (including the stuck-slot state that streams one sample forever)
+     * and do not keep a pending release alive. */
     struct timer_list release_timer;
     bool pad_release_pending[MK3_PAD_COUNT];
     unsigned long pad_release_due_jiffies[MK3_PAD_COUNT];
     uint8_t pad_release_pressure_count[MK3_PAD_COUNT];
-    /* last two distinct strike byte-pairs seen per pad: the device
-     * retransmits strikes byte-identically (velocity + raw sample);
-     * genuine re-presses differ. Two entries because a held pad's
-     * accepted strike and an ignored re-press can both have
-     * retransmission streams running when the pad releases. */
-    uint8_t pad_strike_b2[MK3_PAD_COUNT][2];
-    uint8_t pad_strike_b3[MK3_PAD_COUNT][2];
-    unsigned long pad_strike_seen_jiffies[MK3_PAD_COUNT][2];
+    uint8_t pad_last_press_b3[MK3_PAD_COUNT];
+    /* strike byte memory: the device retransmits strikes byte-identically
+     * (velocity + raw sample); genuine re-presses differ. Deep enough
+     * that fast rolls cannot evict a strike whose retransmission stream
+     * is still running. */
+#define MK3_STRIKE_MEM 8
+    uint8_t pad_strike_b2[MK3_PAD_COUNT][MK3_STRIKE_MEM];
+    uint8_t pad_strike_b3[MK3_PAD_COUNT][MK3_STRIKE_MEM];
+    unsigned long pad_strike_seen_jiffies[MK3_PAD_COUNT][MK3_STRIKE_MEM];
+    uint8_t pad_strike_next[MK3_PAD_COUNT];
     uint8_t prev_buttons[MK3_BUTTON_COUNT / 8];
     bool have_prev;
     uint16_t knobs[MK3_KNOB_COUNT];

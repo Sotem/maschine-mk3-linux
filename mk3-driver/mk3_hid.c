@@ -227,10 +227,11 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
         uint8_t channel, note, vel;
         int e;
 
-        /* two-entry memory: a held pad's accepted strike and an ignored
-         * re-press can both have retransmission streams running when the
-         * pad releases; both must keep matching */
-        for (e = 0; e < 2; e++) {
+        /* deep byte memory: a held pad's accepted strike and ignored
+         * re-presses can all have retransmission streams running when
+         * the pad releases; every one must keep matching. A genuine
+         * re-press differs in the raw sample. */
+        for (e = 0; e < MK3_STRIKE_MEM; e++) {
             if (b2 == mk3->pad_strike_b2[pad][e] &&
                 b3 == mk3->pad_strike_b3[pad][e] &&
                 time_before(jiffies, mk3->pad_strike_seen_jiffies[pad][e] +
@@ -240,13 +241,11 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
                 return;
             }
         }
-        mk3->pad_strike_b2[pad][0] = mk3->pad_strike_b2[pad][1];
-        mk3->pad_strike_b3[pad][0] = mk3->pad_strike_b3[pad][1];
-        mk3->pad_strike_seen_jiffies[pad][0] =
-            mk3->pad_strike_seen_jiffies[pad][1];
-        mk3->pad_strike_b2[pad][1] = b2;
-        mk3->pad_strike_b3[pad][1] = b3;
-        mk3->pad_strike_seen_jiffies[pad][1] = jiffies;
+        e = mk3->pad_strike_next[pad];
+        mk3->pad_strike_next[pad] = (uint8_t)((e + 1) % MK3_STRIKE_MEM);
+        mk3->pad_strike_b2[pad][e] = b2;
+        mk3->pad_strike_b3[pad][e] = b3;
+        mk3->pad_strike_seen_jiffies[pad][e] = jiffies;
         if (mk3->pad_down[pad] && !mk3->pad_release_pending[pad]) {
             /* differing strike while held with no pending release: the
              * pad is still sounding from its accepted strike; replayed
@@ -265,6 +264,7 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
         mk3->pad_down[pad] = true;
         mk3->pad_pressure[pad] = 0;
         mk3->pad_release_pending[pad] = false;
+        mk3->pad_release_pressure_count[pad] = 0;
         mk3->pad_strike_jiffies[pad] = jiffies;
         mk3->pressed[idx / 8] |= (uint8_t)(1u << (idx % 8));
         if (mk3_midi_enabled(mk3, idx)) {
@@ -279,22 +279,25 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
     }
     if (b2 >= 0x40 && b2 <= 0x4f && mk3->pad_down[pad]) {
         if (mk3->pad_release_pending[pad]) {
-            if (++mk3->pad_release_pressure_count[pad] >= 2) {
-                /* pressure keeps streaming: the pad is held, the pending
-                 * release was stale */
-                mk3->pad_release_pending[pad] = false;
-            } else {
-                /* first sample since the release: could be the stale
-                 * one-shot; push the flush deadline one scan out so a
-                 * held pad's second sample cancels first */
+            if (b3 != mk3->pad_last_press_b3[pad]) {
+                /* live sample (raw value moved): the pad is still
+                 * touched; slide the flush deadline, and after enough
+                 * live samples the pending release is stale -- the pad
+                 * is held and its real release will come later */
                 unsigned long ext = jiffies +
                                     msecs_to_jiffies(MK3_RELEASE_FLUSH_MS);
                 if (time_after(ext, mk3->pad_release_due_jiffies[pad])) {
                     mk3->pad_release_due_jiffies[pad] = ext;
                     mod_timer(&mk3->release_timer, ext);
                 }
+                if (++mk3->pad_release_pressure_count[pad] >= 3)
+                    mk3->pad_release_pending[pad] = false;
             }
+            /* byte-identical sample: a firmware retransmission (the
+             * stuck-slot state streams one sample forever); it is not
+             * evidence the pad is held */
         }
+        mk3->pad_last_press_b3[pad] = b3;
         mk3->pad_pressure[pad] = (uint8_t)(b2 & 0x0f);
         if (mk3_midi_enabled(mk3, idx))
             mk3_seq_emit_pressure(mk3);
