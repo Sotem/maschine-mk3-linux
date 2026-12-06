@@ -1,0 +1,40 @@
+# mk3: Maschine MK3 kernel driver hand-off rules.
+#
+# The mk3 module owns USB-MIDI interface 3 (DIN jacks + Ctrl cable);
+# snd-usb-audio keeps the audio interfaces 0-2 and its other MIDI port
+# is intentionally dropped on the MK3.
+#
+# Shipped via the flake nixosModule (services.udev.packages); installing
+# the flake installs these rules.
+
+# Unprivileged feature-report access (mk3disp uses hidraw; the kernel
+# driver keeps hidraw alive alongside its own interface-4 bind).
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="17cc", ATTRS{idProduct}=="1600", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="17cc", ATTRS{idProduct}=="1602", TAG+="uaccess"
+
+# USB interface 3: load the module, then hand the interface over from
+# snd-usb-audio. This kernel has no driver_override on usb interfaces, so
+# the take-over is an explicit unbind + bind (mk3's id table matches
+# interface 3). The test guard keeps the interface with snd-usb-audio
+# when the mk3 driver is not registered.
+ACTION=="add", SUBSYSTEM=="usb", ATTR{bInterfaceNumber}=="03", \
+  ATTRS{idVendor}=="17cc", ATTRS{idProduct}=="1600", \
+  RUN{builtin}+="kmod load mk3", \
+  RUN+="/bin/sh -c 'test -d /sys/bus/usb/drivers/mk3 && { echo -n %k > /sys/bus/usb/drivers/snd-usb-audio/unbind 2>/dev/null; echo -n %k > /sys/bus/usb/drivers/mk3/bind; }'"
+
+# HID take-over: hid-generic binds the hid_device when it appears before
+# the mk3 module is loaded; hand it over when mk3 is registered. The
+# guard leaves the device on hid-generic otherwise.
+ACTION=="add", SUBSYSTEM=="hid", \
+  ATTR{modalias}=="hid:b0003g*v000017CCp00001600", DRIVERS=="hid-generic", \
+  RUN{builtin}+="kmod load mk3", \
+  RUN+="/bin/sh -c 'test -d /sys/bus/hid/drivers/mk3 && { echo -n %k > /sys/bus/hid/drivers/hid-generic/unbind 2>/dev/null; echo -n %k > /sys/bus/hid/drivers/mk3/bind; }'"
+
+# sysfs creation masks world-write bits, so the mk3-gui user could not
+# push config/screensaver frames; widen the misc device attributes.
+ACTION=="add", SUBSYSTEM=="misc", KERNEL=="mk3", \
+  RUN+="/bin/sh -c 'chmod 0666 /sys/class/misc/mk3/config /sys/class/misc/mk3/frame /sys/class/misc/mk3/override /sys/class/misc/mk3/idle_ms /sys/class/misc/mk3/led_state'"
+
+# unprivileged evtest / user-space input access for the control surface
+SUBSYSTEM=="input", KERNEL=="event*", \
+  ATTRS{name}=="Maschine MK3 Control Surface", TAG+="uaccess"

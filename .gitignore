@@ -1,0 +1,13 @@
+# build artifacts
+*.o
+*.ko
+.*.cmd
+Module.symvers
+modules.order
+mk3.mod
+mk3.mod.c
+.tmp_versions/
+mk3-gui/build/
+mk3-gui/result
+result
+__pycache__/
