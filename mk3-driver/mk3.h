@@ -39,6 +39,7 @@ int mk3_hid_init(void);
 void mk3_hid_exit(void);
 int mk3_raw_event(struct hid_device *hdev, struct hid_report *report,
                   u8 *data, int size);
+void mk3_release_timer_init(struct mk3_device *mk3);
 
 /* mk3_midi.c (seq kernel client) */
 int mk3_seq_init(struct mk3_device *mk3);
@@ -97,8 +98,22 @@ struct mk3_device {
     bool pad_down[MK3_PAD_COUNT];
     uint8_t pad_pressure[MK3_PAD_COUNT];
     unsigned long pad_strike_jiffies[MK3_PAD_COUNT];
-    uint16_t pad_last_strike[MK3_PAD_COUNT];   /* last accepted strike (b2<<8|b3) */
-    uint16_t pad_prev_strike[MK3_PAD_COUNT];   /* strike before that */
+    /* deferred release: releases inside the strike guard are held pending
+     * instead of dropped. The pad's pressure stream cancels a stale
+     * release; the flush timer ends a genuinely short tap whose only
+     * release bytes fell inside the guard. */
+    struct timer_list release_timer;
+    bool pad_release_pending[MK3_PAD_COUNT];
+    unsigned long pad_release_due_jiffies[MK3_PAD_COUNT];
+    uint8_t pad_release_pressure_count[MK3_PAD_COUNT];
+    /* last two distinct strike byte-pairs seen per pad: the device
+     * retransmits strikes byte-identically (velocity + raw sample);
+     * genuine re-presses differ. Two entries because a held pad's
+     * accepted strike and an ignored re-press can both have
+     * retransmission streams running when the pad releases. */
+    uint8_t pad_strike_b2[MK3_PAD_COUNT][2];
+    uint8_t pad_strike_b3[MK3_PAD_COUNT][2];
+    unsigned long pad_strike_seen_jiffies[MK3_PAD_COUNT][2];
     uint8_t prev_buttons[MK3_BUTTON_COUNT / 8];
     bool have_prev;
     uint16_t knobs[MK3_KNOB_COUNT];

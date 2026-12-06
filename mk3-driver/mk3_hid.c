@@ -8,6 +8,7 @@
 #include <linux/module.h>
 #include <linux/hid.h>
 #include <linux/jiffies.h>
+#include <linux/timer.h>
 
 #include "mk3.h"
 
@@ -94,22 +95,91 @@ static void mk3_mark_input(struct mk3_device *mk3)
     mk3->last_input_jiffies = jiffies;
 }
 
-/* The device retransmits recent events in following reports. On fast
- * re-presses a stale release of the previous press arrives right after
- * the fresh strike; releases within this window of a pad's strike are
- * skipped -- the retransmission (or the real release) still ends the
- * note. One scan interval is ~25ms, so this covers the same and the
- * next report. */
+/* The device retransmits a strike byte-identically (same velocity, same
+ * raw sample) for up to seconds after the hit -- pad 11 of the 2026-12-06
+ * capture re-emitted one strike in every report for 3.2s. A genuine
+ * re-press always differs in the raw sample. Strikes matching the last
+ * seen bytes within this sliding window are retransmissions: the window
+ * slides on every match, so it stays open while a stream runs and closes
+ * this long after it stops. */
+#define MK3_STRIKE_RETX_MS 400
+
+/* A release that arrives within this long of the accepted strike is not
+ * processed immediately: a stale release of the previous press can land
+ * right after a fast re-press. Instead of dropping it (which permanently
+ * lost the only release of taps shorter than the window -- the stuck-pad
+ * bug), it is held pending and resolved by the pressure stream or the
+ * flush timer below. */
 #define MK3_RELEASE_GUARD_MS 30
+/* Flush deadline extension granted per pressure sample seen while a
+ * release is pending; a held pad streams pressure every ~25ms, so two
+ * samples distinguish "held" from the single stale sample a tap can emit
+ * after its release. */
+#define MK3_RELEASE_FLUSH_MS 30
+
+/* process a pad release (state_lock held) */
+static void mk3_pad_release(struct mk3_device *mk3, int pad)
+{
+    int idx = mk3_control_index_of(MK3_K_PAD, (uint8_t)pad);
+    uint8_t channel, note;
+
+    if (idx < 0)
+        return;
+    mk3->pad_down[pad] = false;
+    mk3->pad_pressure[pad] = 0;
+    mk3->pad_release_pending[pad] = false;
+    mk3->pressed[idx / 8] &= (uint8_t)~(1u << (idx % 8));
+    channel = (uint8_t)mk3_cfg_channel(&mk3->cfg, idx);
+    note = (uint8_t)mk3_cfg_note_or_cc(&mk3->cfg, idx);
+    if (mk3_midi_enabled(mk3, idx)) {
+        mk3_seq_emit(mk3, SNDRV_SEQ_EVENT_NOTEOFF, channel, note, 64);
+        mk3_seq_emit_pressure(mk3);
+    }
+    mk3_input_pad(mk3, pad, 0);
+}
+
+/* flush releases whose pending deadline passed while no pressure arrived:
+ * the tap genuinely ended inside the guard window */
+static void mk3_release_timer_fn(struct timer_list *t)
+{
+    struct mk3_device *mk3 = timer_container_of(mk3, t, release_timer);
+    unsigned long flags, next = 0;
+    bool flushed = false;
+    int pad;
+
+    spin_lock_irqsave(&mk3->state_lock, flags);
+    for (pad = 0; pad < MK3_PAD_COUNT; pad++) {
+        if (!mk3->pad_release_pending[pad])
+            continue;
+        if (time_before(jiffies, mk3->pad_release_due_jiffies[pad])) {
+            if (next == 0 ||
+                time_before(mk3->pad_release_due_jiffies[pad], next))
+                next = mk3->pad_release_due_jiffies[pad];
+            continue;
+        }
+        mk3_pad_release(mk3, pad);
+        flushed = true;
+    }
+    spin_unlock_irqrestore(&mk3->state_lock, flags);
+    if (next)
+        mod_timer(&mk3->release_timer, next);
+    if (flushed)
+        mk3_leds_schedule(mk3);
+}
+
+void mk3_release_timer_init(struct mk3_device *mk3)
+{
+    timer_setup(&mk3->release_timer, mk3_release_timer_fn, 0);
+}
 
 /* One three-byte pad event slot: pad index, state byte, value.
- * States (verified, see driver/protocol.md):
+ * States (verified, see driver/protocol.md and the 2026-12-06 capture):
  *   strike: b2 in 0x00..0x1f (velocity)
  *   pressure: b2 in 0x40..0x4f (nibble 0-15) on a held pad
  *   release: b2 == 0x40 && b3 == 0
  *   decay tail: b2 0x20/0x30 with b3 == 0 on a held pad = release
- * The hardware appends a stale pressure sample after the release in the
- * same report; pressure bytes must never re-strike. */
+ * Taps shorter than one scan can end with a decay tail alone; release
+ * retransmissions and stale pressure samples both occur. */
 static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
                                 uint8_t b2, uint8_t b3)
 {
@@ -127,55 +197,74 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
 
     spin_lock_irqsave(&mk3->state_lock, flags);
     if (release || (decay_tail && mk3->pad_down[pad])) {
-        if (mk3->pad_down[pad] &&
-            time_before(jiffies, mk3->pad_strike_jiffies[pad] +
-                        msecs_to_jiffies(MK3_RELEASE_GUARD_MS))) {
-            /* stale release tail right after a re-press */
+        unsigned long due = mk3->pad_strike_jiffies[pad] +
+                            msecs_to_jiffies(MK3_RELEASE_GUARD_MS);
+
+        if (mk3->pad_down[pad] && time_before(jiffies, due)) {
+            /* inside the guard window: hold the release pending; the
+             * pressure stream cancels it, the timer flushes it */
+            if (!mk3->pad_release_pending[pad]) {
+                mk3->pad_release_pending[pad] = true;
+                mk3->pad_release_pressure_count[pad] = 0;
+            }
+            if (time_after(due, mk3->pad_release_due_jiffies[pad]))
+                mk3->pad_release_due_jiffies[pad] = due;
+            mod_timer(&mk3->release_timer,
+                      mk3->pad_release_due_jiffies[pad]);
             spin_unlock_irqrestore(&mk3->state_lock, flags);
             return;
         }
         if (mk3->pad_down[pad]) {
-            uint8_t channel, note;
-            mk3->pad_down[pad] = false;
-            mk3->pad_pressure[pad] = 0;
-            mk3->pressed[idx / 8] &= (uint8_t)~(1u << (idx % 8));
-            channel = (uint8_t)mk3_cfg_channel(&mk3->cfg, idx);
-            note = (uint8_t)mk3_cfg_note_or_cc(&mk3->cfg, idx);
-            if (mk3_midi_enabled(mk3, idx)) {
-                mk3_seq_emit(mk3, SNDRV_SEQ_EVENT_NOTEOFF, channel, note, 64);
-                mk3_seq_emit_pressure(mk3);
-            }
-            mk3_input_pad(mk3, pad, 0);
+            mk3_pad_release(mk3, pad);
+            spin_unlock_irqrestore(&mk3->state_lock, flags);
+            mk3_leds_schedule(mk3);
+            return;
         }
         spin_unlock_irqrestore(&mk3->state_lock, flags);
-        mk3_leds_schedule(mk3);
         return;
     }
     if (b2 <= 0x1f) {
-        uint16_t strike = (uint16_t)((b2 << 8) | b3);
         uint8_t channel, note, vel;
-        bool held = mk3->pad_down[pad];
+        int e;
 
-        /* the device retransmits recent strikes in following reports, and
-         * the retransmissions of an older strike interleave with a newer
-         * one: a key matching either of the last two accepted strikes is
-         * a retransmission, not a new press */
-        if (held && (mk3->pad_last_strike[pad] == strike ||
-                     mk3->pad_prev_strike[pad] == strike)) {
+        /* two-entry memory: a held pad's accepted strike and an ignored
+         * re-press can both have retransmission streams running when the
+         * pad releases; both must keep matching */
+        for (e = 0; e < 2; e++) {
+            if (b2 == mk3->pad_strike_b2[pad][e] &&
+                b3 == mk3->pad_strike_b3[pad][e] &&
+                time_before(jiffies, mk3->pad_strike_seen_jiffies[pad][e] +
+                            msecs_to_jiffies(MK3_STRIKE_RETX_MS))) {
+                mk3->pad_strike_seen_jiffies[pad][e] = jiffies;
+                spin_unlock_irqrestore(&mk3->state_lock, flags);
+                return;
+            }
+        }
+        mk3->pad_strike_b2[pad][0] = mk3->pad_strike_b2[pad][1];
+        mk3->pad_strike_b3[pad][0] = mk3->pad_strike_b3[pad][1];
+        mk3->pad_strike_seen_jiffies[pad][0] =
+            mk3->pad_strike_seen_jiffies[pad][1];
+        mk3->pad_strike_b2[pad][1] = b2;
+        mk3->pad_strike_b3[pad][1] = b3;
+        mk3->pad_strike_seen_jiffies[pad][1] = jiffies;
+        if (mk3->pad_down[pad] && !mk3->pad_release_pending[pad]) {
+            /* differing strike while held with no pending release: the
+             * pad is still sounding from its accepted strike; replayed
+             * bytes cannot be told from a re-press that beat its release */
             spin_unlock_irqrestore(&mk3->state_lock, flags);
             return;
         }
+        if (mk3->pad_release_pending[pad]) {
+            /* a genuinely new press while a release is pending: the
+             * pending release was real (flush it) and this press sounds */
+            mk3_pad_release(mk3, pad);
+        }
         channel = (uint8_t)mk3_cfg_channel(&mk3->cfg, idx);
         note = (uint8_t)mk3_cfg_note_or_cc(&mk3->cfg, idx);
-        /* a differing strike while held is a re-press that arrived
-         * before the previous release: retrigger */
-        if (held && mk3_midi_enabled(mk3, idx))
-            mk3_seq_emit(mk3, SNDRV_SEQ_EVENT_NOTEOFF, channel, note, 64);
         vel = mk3->vel_lut[b2];
         mk3->pad_down[pad] = true;
         mk3->pad_pressure[pad] = 0;
-        mk3->pad_prev_strike[pad] = mk3->pad_last_strike[pad];
-        mk3->pad_last_strike[pad] = strike;
+        mk3->pad_release_pending[pad] = false;
         mk3->pad_strike_jiffies[pad] = jiffies;
         mk3->pressed[idx / 8] |= (uint8_t)(1u << (idx % 8));
         if (mk3_midi_enabled(mk3, idx)) {
@@ -189,6 +278,23 @@ static void mk3_handle_pad_slot(struct mk3_device *mk3, int pad,
         return;
     }
     if (b2 >= 0x40 && b2 <= 0x4f && mk3->pad_down[pad]) {
+        if (mk3->pad_release_pending[pad]) {
+            if (++mk3->pad_release_pressure_count[pad] >= 2) {
+                /* pressure keeps streaming: the pad is held, the pending
+                 * release was stale */
+                mk3->pad_release_pending[pad] = false;
+            } else {
+                /* first sample since the release: could be the stale
+                 * one-shot; push the flush deadline one scan out so a
+                 * held pad's second sample cancels first */
+                unsigned long ext = jiffies +
+                                    msecs_to_jiffies(MK3_RELEASE_FLUSH_MS);
+                if (time_after(ext, mk3->pad_release_due_jiffies[pad])) {
+                    mk3->pad_release_due_jiffies[pad] = ext;
+                    mod_timer(&mk3->release_timer, ext);
+                }
+            }
+        }
         mk3->pad_pressure[pad] = (uint8_t)(b2 & 0x0f);
         if (mk3_midi_enabled(mk3, idx))
             mk3_seq_emit_pressure(mk3);

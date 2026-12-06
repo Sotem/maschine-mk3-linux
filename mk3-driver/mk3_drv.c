@@ -158,6 +158,7 @@ struct mk3_device *mk3_alloc(struct hid_device *hdev)
     mk3->rawmidi = NULL;
     spin_lock_init(&mk3->state_lock);
     INIT_WORK(&mk3->render_work, mk3_render_work);
+    mk3_release_timer_init(mk3);
     mk3->last_input_jiffies = jiffies;
     mk3_cfg_defaults(&mk3->cfg);
     mk3_config_apply(mk3, &mk3->cfg);
@@ -194,6 +195,9 @@ err_seq:
 
 void mk3_device_stop(struct mk3_device *mk3)
 {
+    /* the flush timer emits on the seq client; stop it before the
+     * sequencer is torn down */
+    timer_delete_sync(&mk3->release_timer);
     mk3_sysfs_exit(mk3);
     mk3_seq_exit(mk3);
     mk3_input_exit(mk3);
