@@ -17,20 +17,21 @@
             pname = "mk3-driver";
             version = "0.1.0";
             src = ./mk3-driver;
-            nativeBuildInputs = [ kmod pahole ];
+            nativeBuildInputs = [ kmod pahole ] ++ kernel.moduleBuildDependencies;
             hardeningDisable = [ "pic" "fortify" ];
             postUnpack = ''
               rm -f "$sourceRoot/mk3-core"
               cp -r --no-preserve=mode ${./mk3-core} "$sourceRoot/mk3-core"
             '';
-            buildFlags = [ "KERNEL_DEV=${kernelDev}" ];
+            buildFlags = [ "KERNEL_DEV=${kernelDev}" ] ++ kernel.commonMakeFlags;
             installTargets = [ "modules_install" ];
             installFlags = [
               "KERNEL_DEV=${kernelDev}"
               "INSTALL_MOD_PATH=${placeholder "out"}"
-            ];
+            ] ++ kernel.commonMakeFlags;
             postInstall = ''
               install -Dm444 99-mk3-driver.rules "$out/lib/udev/rules.d/99-mk3-driver.rules"
+              rm -f "$out/lib/modules/${kernel.modDirVersion}"/modules.*
             '';
             meta = with lib; {
               description = "Maschine MK3 kernel module (HID control surface, ALSA/rawmidi, USB-MIDI, sysfs config)";
